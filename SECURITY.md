@@ -22,9 +22,20 @@ the security properties and the threat model of the crate.
   rejected with an error.
 - Truncated data detection. Incomplete varints are rejected before
   processing.
+- Strict boolean values. `bool` decodes from the varint 0 (false) and
+  1 (true) only. Every other varint value gets a structured error.
+- Wire length caps. `u64`, `usize`, and smaller types decode from varints
+  of at most 9 octets (63 value bits). `u128` decodes from at most
+  19 octets (128 value bits). The varuint specification says:
+  "Implementations MUST restrict varuints to a maximum of 9 bytes
+  (63 bits) to prevent denial-of-service attacks involving arbitrarily
+  large encoded integers". Longer encodings get a structured error.
+- No truncation. The terminal octet of a 19-octet `u128` varint carries at
+  most 2 value bits. A bigger terminal payload gets a structured error
+  instead of a silent truncation.
 - Boundary checking. All operations check buffer boundaries before access.
 - Type-level validation. `EncodedBytes` gives data validity at the type
-  level.
+  level. It validates the same wire rules for the `u128` form.
 
 ### Denial of Service Resistance
 
@@ -46,9 +57,9 @@ the security properties and the threat model of the crate.
 | `EncodeInto` for `[u8; N]` | N bytes | Raw byte copy. Not a varint. |
 | `EncodeIntoArray` | 19 bytes | Stack-allocated. No heap. |
 | `EncodeIntoBuffer` | 19 bytes per integer | Appends to an existing buffer. |
-| `TryDecodeFrom` for integers | Input-dependent | Zero allocation. Bounded by input. |
+| `TryDecodeFrom` for integers | Input-dependent | Zero allocation. Bounded by input. Wire caps: at most 9 octets for `u64` and smaller types, 19 for `u128`. |
 | `TryDecodeFrom` for `[u8; N]` | N bytes | Reads exactly N bytes from the input. |
-| `EncodedBytes` | Arbitrary | Validated at construction. |
+| `EncodedBytes` | 19 octets | Validates the `u128`-form varint at construction. |
 
 ### Integer Overflow Protection
 
@@ -56,7 +67,10 @@ the security properties and the threat model of the crate.
   crate. It handles overflow.
 - Type-safe conversions. Decoding checks that values fit in the target
   type.
-- Maximum value testing. Tests cover `TYPE::MAX` values for all types.
+- Boundary value testing. Tests cover the largest wire-form values:
+  2^63 - 1 for `u64`, and `u128::MAX` in its minimal 19-octet encoding.
+  Encodings past the caps fail to decode, and the tests pin those
+  rejections.
 
 ## Threat Model
 
@@ -127,7 +141,9 @@ Dev dependencies:
 If you find a security vulnerability in this crate, report it as follows:
 
 1. Do not open a public GitHub issue.
-2. Email the maintainers at the address in `Cargo.toml`.
+2. Use the private GitHub Security Advisory channel. On the repository
+   page, choose `Security`, then `Report a vulnerability`. The report
+   stays private until the fix is ready.
 3. Include a description of the vulnerability.
 4. Include steps to reproduce it.
 5. Include the potential impact.
@@ -173,6 +189,11 @@ All pull requests must pass:
 - All property-based tests.
 - Clippy with no warnings.
 - Format check.
+- The fuzz target build (all eight targets compile in CI).
+
+A weekly scheduled job runs `cargo audit` and `cargo deny` against the
+lock file. The build-time audit job in the Rust workflow runs them on
+every push as well.
 
 ## Security Assumptions
 
@@ -242,7 +263,17 @@ fn process(data: EncodedBytes) {
 
 ### Security-Relevant Changes
 
-#### v1.0.5 (Current)
+#### v2.0.0 (Current)
+- Strict wire rules. `bool` decodes the varint 0 and 1 only. `u64`,
+  `usize`, and smaller types decode from at most 9 octets. `u128` decodes
+  from at most 19 octets, and the terminal octet of a 19-octet encoding
+  may not drop value bits. Structured error variants report each rule.
+- Weekly scheduled `cargo audit` and `cargo deny` jobs. Fuzz targets for
+  every `TryDecodeFrom` form. Lock updates cleared the dev-only serde_json
+  advisories and the yanked pins.
+- No known vulnerabilities.
+
+#### v1.0.5
 - Rewrote documentation in ASD-STE100 strict mode.
 - Fixed inaccuracies in `README.md` and `SECURITY.md`.
 - No known vulnerabilities.
@@ -264,8 +295,9 @@ fn process(data: EncodedBytes) {
 
 ## Audit Status
 
-This crate has not had a professional security audit. Review the code
-before you use it in security-critical applications.
+This crate has not had a third-party professional security audit. An
+internal security review of the varint wire rules ran in December 2026.
+Review the code before you use it in security-critical applications.
 
 ## License
 

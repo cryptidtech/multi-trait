@@ -10,6 +10,7 @@
 use alloc::{format, vec::Vec};
 
 use crate::error::Error;
+use crate::try_decode_from::MAX_VARINT_OCTETS_U128;
 use core::ops::Deref;
 use unsigned_varint::decode;
 
@@ -176,6 +177,9 @@ impl TryFrom<Vec<u8>> for EncodedBytes {
     /// 1. The bytes are not empty
     /// 2. The varint can be successfully decoded
     /// 3. All bytes are consumed (no trailing data)
+    /// 4. The varint respects the family wire length rules: at most 19
+    ///    octets, and at 19 octets a terminal octet that would drop
+    ///    value bits is rejected (see [`TryDecodeFrom`](crate::TryDecodeFrom))
     ///
     /// # Errors
     ///
@@ -183,6 +187,9 @@ impl TryFrom<Vec<u8>> for EncodedBytes {
     /// Returns [`Error::UnsignedVarintDecode`] if the varint encoding is invalid.
     /// Returns [`Error::InvalidEncoding`] if there are trailing bytes after a
     /// valid varint.
+    /// Returns [`Error::VarintTooLong`] if the encoding exceeds 19 octets.
+    /// Returns [`Error::VarintTerminalTruncation`] if the 19-octet terminal
+    /// octet carries bits beyond `u128`.
     ///
     /// # Examples
     ///
@@ -203,6 +210,15 @@ impl TryFrom<Vec<u8>> for EncodedBytes {
             return Err(Error::InsufficientData {
                 expected: 1,
                 actual: 0,
+            });
+        }
+
+        // Wire rule: this container holds the u128-form varint, so a valid
+        // encoding is at most 19 octets. A longer input can never validate.
+        if bytes.len() > MAX_VARINT_OCTETS_U128 {
+            return Err(Error::VarintTooLong {
+                max_octets: MAX_VARINT_OCTETS_U128,
+                actual_octets: bytes.len(),
             });
         }
 
@@ -232,6 +248,17 @@ impl TryFrom<Vec<u8>> for EncodedBytes {
                     remaining.len()
                 ),
             });
+        }
+
+        // Terminal-octet value fit (the same rule as `u128` decoding): at
+        // 19 octets the terminal payload maps onto value bits 126 and 127.
+        // A bigger payload would silently alias one value onto two
+        // encodings.
+        if bytes.len() == MAX_VARINT_OCTETS_U128 {
+            let terminal = bytes[bytes.len() - 1] & 0x7f;
+            if terminal > 0x03 {
+                return Err(Error::VarintTerminalTruncation { terminal });
+            }
         }
 
         Ok(Self(bytes))
@@ -307,6 +334,11 @@ impl Deref for EncodedBytes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The test body uses Vec and vec! macros; pull the alloc forms in for
+    // the no_std build (the std prelude provides both otherwise).
+    #[cfg(not(feature = "std"))]
+    use alloc::{vec, vec::Vec};
 
     #[test]
     fn test_valid_single_byte() {

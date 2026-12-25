@@ -2,6 +2,22 @@
 use crate::Error;
 use unsigned_varint::decode;
 
+/// The octet maximum for `u64`, `usize`, and every narrower unsigned type.
+///
+/// Seven payload bits per octet give 63 value bits at 9 octets. The varuint
+/// specification: "Implementations MUST restrict varuints to a maximum of 9
+/// bytes (63 bits) to prevent denial-of-service attacks involving
+/// arbitrarily large encoded integers" (provenance-specifications,
+/// `specifications/varuint.md:149`).
+pub(crate) const MAX_VARINT_OCTETS_SMALL: usize = 9;
+
+/// The octet maximum for `u128`.
+///
+/// 128 value bits need 19 octets (18 continuation octets at 7 payload bits
+/// each, plus one terminal octet). This is the full-width extension of the
+/// 9-octet rule and keeps the `u128::MAX` round-trip contract.
+pub(crate) const MAX_VARINT_OCTETS_U128: usize = 19;
+
 /// Trait for fallibly decoding values from byte slices.
 ///
 /// This trait provides zero-copy parsing of varint-encoded values from byte slices,
@@ -74,7 +90,10 @@ use unsigned_varint::decode;
 /// // Handle decode errors
 /// let empty: &[u8] = &[];
 /// match u32::try_decode_from(empty) {
-///     Ok((value, _)) => println!("Decoded: {}", value),
+///     Ok((value, _)) => {
+///         // The decoded value and the remaining bytes are available here.
+///         let _ = (value, 0);
+///     }
 ///     Err(Error::UnsignedVarintDecode { .. }) => {
 ///         // Expected for empty input
 ///     }
@@ -84,18 +103,37 @@ use unsigned_varint::decode;
 ///
 /// # Implemented For
 ///
-/// - `bool`: Decodes 0 as false, non-zero as true
+/// - `bool`: Decodes the varint 0 as false and 1 as true; any other varint
+///   value is rejected
 /// - `u8`, `u16`, `u32`, `u64`, `u128`: Variable-length decoding
 /// - `usize`: Platform-dependent (32-bit or 64-bit)
 ///
 /// # Length Bounds
 ///
-/// Integer decoders delegate to the `unsigned-varint` crate, which enforces
-/// type-specific maximum byte counts (10 bytes for `u64`, 19 for `u128`).
-/// These bounds prevent unbounded varint expansion but do **not** cap the
-/// size of higher-level structures built on top of varints. Callers that
-/// decode length-prefixed payloads (e.g. `Varbytes` in `multi-util`) should
-/// enforce their own upper bound on the claimed length before allocating.
+/// Decoded varints follow the family wire rules:
+///
+/// - `u64`, `usize`, and every narrower unsigned type accept at most
+///   9 octets (`MAX_VARINT_OCTETS_SMALL`, 63 value bits). The varuint
+///   specification says: "Implementations MUST restrict varuints to a
+///   maximum of 9 bytes (63 bits) to prevent denial-of-service attacks
+///   involving arbitrarily large encoded integers"
+///   (provenance-specifications, `specifications/varuint.md:149`).
+/// - `u128` accepts at most 19 octets (`MAX_VARINT_OCTETS_U128`, 128 value
+///   bits). The terminal octet of a 19-octet encoding may carry at most
+///   two payload bits; a bigger payload would drop its surplus bits and
+///   alias one value onto two encodings, so the decoder rejects it
+///   instead of truncating.
+///
+/// The decoders keep the minimal-encoding check of the `unsigned-varint`
+/// crate: an encoding that ends in a zero payload octet is rejected. Note
+/// that `u128::MAX` still round-trips through its minimal 19-octet
+/// encoding, while values at 10 octets for `u64` (from 2^63 up) have no
+/// wire form and fail to decode.
+///
+/// These bounds do **not** cap the size of higher-level structures built
+/// on top of varints. Callers that decode length-prefixed payloads (e.g.
+/// `Varbytes` in `multi-util`) should enforce their own upper bound on the
+/// claimed length before allocating.
 pub trait TryDecodeFrom<'a>: Sized {
     /// The error type returned on decoding failure.
     ///
@@ -166,13 +204,26 @@ macro_rules! impl_try_decode_from {
 
                 #[inline]
                 fn try_decode_from(bytes: &'a [u8]) -> Result<(Self, &'a [u8]), Self::Error> {
-                    decode::$decode_fn(bytes)
-                        .map_err(|source| {
-                            #[cfg(feature = "std")]
-                            { Self::Error::UnsignedVarintDecode { source } }
-                            #[cfg(not(feature = "std"))]
-                            { Self::Error::UnsignedVarintDecode { message: alloc::format!("{:?}", source) } }
-                        })
+                    let (value, remaining) = decode::$decode_fn(bytes).map_err(|source| {
+                        #[cfg(feature = "std")]
+                        { Self::Error::UnsignedVarintDecode { source } }
+                        #[cfg(not(feature = "std"))]
+                        { Self::Error::UnsignedVarintDecode { message: alloc::format!("{:?}", source) } }
+                    })?;
+
+                    // Wire rule: the varint itself may not exceed the 9-octet
+                    // family maximum (see `MAX_VARINT_OCTETS_SMALL` and the
+                    // `TryDecodeFrom` length-bounds document). Trailing
+                    // bytes belong to the next value and are returned.
+                    let octets = bytes.len() - remaining.len();
+                    if octets > MAX_VARINT_OCTETS_SMALL {
+                        return Err(Error::VarintTooLong {
+                            max_octets: MAX_VARINT_OCTETS_SMALL,
+                            actual_octets: octets,
+                        });
+                    }
+
+                    Ok((value, remaining))
                 }
             }
         )+
@@ -180,34 +231,96 @@ macro_rules! impl_try_decode_from {
 }
 
 /// Try to decode a varuint encoded bool
+///
+/// The wire form of `bool` is the varint 0 (false) or 1 (true). Any other
+/// varint value is rejected with [`Error::InvalidBool`]; no other value
+/// is a boolean on the wire (finding MT-01).
 impl<'a> TryDecodeFrom<'a> for bool {
     type Error = Error;
 
     #[inline]
     fn try_decode_from(bytes: &'a [u8]) -> Result<(Self, &'a [u8]), Self::Error> {
-        let (v, ptr) = decode::u8(bytes).map_err(|source| {
+        let (value, remaining) = decode::u8(bytes).map_err(|source| {
             #[cfg(feature = "std")]
             {
-                Self::Error::UnsignedVarintDecode { source }
+                Error::UnsignedVarintDecode { source }
             }
             #[cfg(not(feature = "std"))]
             {
-                Self::Error::UnsignedVarintDecode {
+                Error::UnsignedVarintDecode {
                     message: alloc::format!("{:?}", source),
                 }
             }
         })?;
-        Ok(((v != 0), ptr))
+
+        // Strict wire rule: only 0 and 1 are boolean values.
+        if value > 1 {
+            return Err(Error::InvalidBool { value });
+        }
+
+        Ok((value != 0, remaining))
     }
 }
 
-// Implement TryDecodeFrom for all unsigned integer types using the macro
+/// Try to decode a varuint encoded `u128`
+///
+/// The wire rules for the full-width type: the encoding uses at most
+/// [`MAX_VARINT_OCTETS_U128`] octets, and the terminal octet of a
+/// 19-octet encoding may carry at most two payload bits (bits 126 and
+/// 127). A terminal payload with more bits is rejected with
+/// [`Error::VarintTerminalTruncation`] instead of truncating in silence
+/// (finding MT-02). `u128::MAX` round-trips through its minimal
+/// 19-octet encoding.
+impl<'a> TryDecodeFrom<'a> for u128 {
+    type Error = Error;
+
+    #[inline]
+    fn try_decode_from(bytes: &'a [u8]) -> Result<(Self, &'a [u8]), Self::Error> {
+        let (value, remaining) = decode::u128(bytes).map_err(|source| {
+            #[cfg(feature = "std")]
+            {
+                Error::UnsignedVarintDecode { source }
+            }
+            #[cfg(not(feature = "std"))]
+            {
+                Error::UnsignedVarintDecode {
+                    message: alloc::format!("{:?}", source),
+                }
+            }
+        })?;
+
+        let octets = bytes.len() - remaining.len();
+
+        // Wire rule: the u128 varint itself uses at most 19 octets.
+        if octets > MAX_VARINT_OCTETS_U128 {
+            return Err(Error::VarintTooLong {
+                max_octets: MAX_VARINT_OCTETS_U128,
+                actual_octets: octets,
+            });
+        }
+
+        // Terminal-octet value fit: at 19 octets the terminal payload maps
+        // onto value bits 126 and 127. A bigger payload would drop its
+        // surplus bits and alias one value onto two encodings.
+        if octets == MAX_VARINT_OCTETS_U128 {
+            let terminal = bytes[octets - 1] & 0x7f;
+            if terminal > 0x03 {
+                return Err(Error::VarintTerminalTruncation { terminal });
+            }
+        }
+
+        Ok((value, remaining))
+    }
+}
+
+// Implement TryDecodeFrom for the unsigned integer types that stay within
+// the 9-octet wire maximum. u128 has its own impl above: its 19-octet
+// bound and terminal-octet rule differ from the family cap.
 impl_try_decode_from! {
     u8 => u8;
     u16 => u16;
     u32 => u32;
     u64 => u64;
-    u128 => u128;
     usize => usize;
 }
 

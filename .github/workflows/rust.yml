@@ -10,23 +10,89 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+# Least-privilege token for every job (XC-02). No job writes to the
+# repository; release or advisory scopes stay ungranted.
+permissions:
+  contents: read
+
 jobs:
   msrv:
     name: Verify MSRV (1.99.1)
+    # Fork pull requests never run on the self-hosted pool (XC-01).
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, linux, x64]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Rust Toolchain (1.99.1)
-        uses: dtolnay/rust-toolchain@1.99.1
+        uses: dtolnay/rust-toolchain@d7828c2ed39c218db364800868e9ed9d0a58324c # 1.99.1
 
       - name: Check
         run: cargo check --all-features
 
+  fuzz:
+    needs: msrv
+    name: Lint fuzz targets
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # The fuzz targets link libFuzzer's C++ runtime, but the self-hosted
+    # linux runner ships no C++ toolchain (no c++/g++/clang++ and no
+    # sudo), so the lint job runs on the macOS runner, whose
+    # CommandLineTools provide clang++ for the runner's native target.
+    runs-on: [self-hosted, macos, arm64]
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust Toolchain
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Build fuzz targets
+        # Compiles every fuzz target so the fuzzed decode paths stay
+        # type-checked and lint-clean (XC-06). The fuzz crate carries its
+        # own lock file.
+        working-directory: fuzz
+        run: |
+          # libFuzzer's C++ runtime compiles through cc-rs, which inherits
+          # the runner's RUSTC_WRAPPER (sccache). sccache cannot always
+          # resolve a bare "c++" name in the build-script environment, and
+          # some runner images ship no c++/g++/clang++ at all. Build without
+          # the rustc wrapper and resolve a working C++ compiler; gcc/cc can
+          # serve as the C++ front end, but only when it has the C++
+          # headers installed, so probe it before use.
+          unset RUSTC_WRAPPER
+          CXX_BIN=""
+          for c in c++ g++ clang++; do
+            p=$(command -v "$c" 2>/dev/null || true)
+            if [ -n "$p" ]; then CXX_BIN="$p"; break; fi
+          done
+          if [ -z "$CXX_BIN" ]; then
+            for c in gcc cc; do
+              p=$(command -v "$c" 2>/dev/null || true)
+              if [ -n "$p" ] && printf '#include <string>\nint main(){}\n' | "$p" -x c++ - -o /dev/null 2>/dev/null; then
+                CXX_BIN="$p"; break
+              fi
+            done
+          fi
+          if [ -z "$CXX_BIN" ]; then
+            if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+              sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends g++
+            elif [ "$(id -u)" = "0" ]; then
+              apt-get update -qq && apt-get install -y --no-install-recommends g++
+            fi
+            for c in g++ c++; do
+              p=$(command -v "$c" 2>/dev/null || true)
+              if [ -n "$p" ]; then CXX_BIN="$p"; break; fi
+            done
+          fi
+          echo "C++ compiler for the libFuzzer runtime: ${CXX_BIN:-<none found, the build below fails>}"
+          [ -n "$CXX_BIN" ] && export CXX="$CXX_BIN"
+          cargo build --locked
+
   build_linux:
     needs: msrv
     name: Build Linux
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     strategy:
       fail-fast: false # force all builds to run even if one fails
       matrix:
@@ -37,11 +103,11 @@ jobs:
     runs-on: [self-hosted, linux, x64]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Rust Toolchain
         if: matrix.run-tests
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
 
@@ -68,6 +134,7 @@ jobs:
   build_macos:
     needs: msrv
     name: Build macOS
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     strategy:
       fail-fast: false # force all builds to run even if one fails
       matrix:
@@ -81,10 +148,10 @@ jobs:
     runs-on: [self-hosted, macos, arm64]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Rust Toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: ${{ matrix.target }}
           components: rustfmt, clippy
@@ -112,16 +179,17 @@ jobs:
   audit:
     needs: [build_linux, build_macos]
     name: Security Audit
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, linux, x64]
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Install Rust Toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Install cargo-audit
-        run: command -v cargo-audit >/dev/null 2>&1 || cargo install cargo-audit
+        run: cargo install cargo-audit --locked --version 0.23.0
 
       - name: Run cargo audit
         run: cargo audit

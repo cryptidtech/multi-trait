@@ -7,6 +7,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-24
+
+### Changed (breaking)
+
+- Strict boolean decoding (security audit finding MT-01). `bool`
+  decodes from the varint 0 (false) and 1 (true) only. Any other varint
+  value returns a structured error. Values such as 42 decoded as `true`
+  before; they now fail to decode.
+- Varint wire length caps (security audit finding XC-03). `u64`,
+  `usize`, and every smaller unsigned type decode from at most 9 octets
+  (63 value bits). The varuint specification says: "Implementations MUST
+  restrict varuints to a maximum of 9 bytes (63 bits) to prevent
+  denial-of-service attacks involving arbitrarily large encoded
+  integers". The minimal 10-octet encoding of `u64::MAX` (values from
+  2^63 up) has no wire form and fails to decode.
+- `u128` wire rule (security audit finding MT-02). `u128` decodes from
+  at most 19 octets, and the terminal octet of a 19-octet encoding may
+  carry at most 2 value bits. A bigger terminal payload returned a
+  truncated value before (two encodings mapped to one value); the
+  decoder now rejects it. `u128::MAX` still round-trips through its
+  minimal 19-octet encoding.
+- The accepted decode set shrank, so this release is a major bump.
+  The traits of this crate sit in the public API of every family crate;
+  family crates take their own major bumps.
+
+### Added
+
+- Three public `Error` variants: `InvalidBool`, `VarintTooLong`, and
+  `VarintTerminalTruncation`. Each names the violated wire rule and
+  carries its structured fields.
+- Fuzz targets for every `TryDecodeFrom` form: `fuzz_bool`, `fuzz_u8`,
+  `fuzz_u16`, `fuzz_u32`, `fuzz_u64`, `fuzz_u128`, `fuzz_usize`, and
+  `fuzz_flexbytes` in `fuzz/`.
+- A scheduled audit workflow (`.github/workflows/audit.yml`): weekly
+  `cargo audit` and `cargo deny check advisories bans sources` with a
+  committed `deny.toml`.
+
+### Security
+
+- Lock updates: moved `serde_json` to 1.0.157, past the dev-only
+  advisories RUSTSEC-2026-0649, RUSTSEC-2026-0650, and
+  RUSTSEC-2026-0659 (via the criterion dev-dependency chain); cleared
+  the yanked `pin-project-lite` 0.2.18 and `serde`/`serde_core`/
+  `serde_derive` 1.0.229 pins. `cargo audit` now reports zero
+  vulnerabilities and zero warnings.
+- CI: every self-hosted job refuses fork pull requests. A
+  `permissions: contents: read` block covers all jobs. Every `uses:`
+  action is pinned to a full commit SHA. The audit install command pins
+  `cargo-audit` 0.23.0 and `cargo-deny` 0.22.3 with `--locked`.
+- CI: a fuzz job compiles every fuzz target with a committed fuzz
+  lock file.
+- `SECURITY.md`: reports go through the private GitHub Security
+  Advisory channel; the wire caps and the supported version 2.0.0 are
+  documented.
+
 ### CI
 
 - Added a macOS build job covering aarch64-apple-darwin and x86_64-apple-darwin on the self-hosted macOS runner pool.
