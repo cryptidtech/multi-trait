@@ -1,0 +1,79 @@
+[package]
+name = "multi-trait-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+rust-version = "1.99"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.multi-trait]
+path = ".."
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+cargo = { level = "warn", priority = -1 }
+
+[lints.rust]
+unsafe_code = "deny"
+
+[[bin]]
+name = "fuzz_bool"
+path = "fuzz_targets/fuzz_bool.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_u8"
+path = "fuzz_targets/fuzz_u8.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_u16"
+path = "fuzz_targets/fuzz_u16.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_u32"
+path = "fuzz_targets/fuzz_u32.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_u64"
+path = "fuzz_targets/fuzz_u64.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_u128"
+path = "fuzz_targets/fuzz_u128.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_usize"
+path = "fuzz_targets/fuzz_usize.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_flexbytes"
+path = "fuzz_targets/fuzz_flexbytes.rs"
+test = false
+doc = false
+bench = false
