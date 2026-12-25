@@ -137,7 +137,7 @@ pub trait Null {
 ///
 /// match BufferId::try_null() {
 ///     Ok(null_buf) => assert!(null_buf.is_null()),
-///     Err(e) => eprintln!("Failed to create null buffer: {}", e),
+///     Err(_error) => panic!("null buffer creation must succeed here"),
 /// }
 /// ```
 ///

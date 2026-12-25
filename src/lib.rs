@@ -46,7 +46,7 @@
 //! // Encoding: Convert a value to compact varint bytes
 //! let value = 42u32;
 //! let encoded = value.encode_into();
-//! println!("Encoded {} as {:?}", value, encoded);
+//! assert_eq!(encoded, vec![42]);
 //!
 //! // Decoding: Parse bytes back to original value
 //! let (decoded, remaining) = u32::try_decode_from(&encoded).unwrap();
@@ -69,7 +69,7 @@
 //! // Works with all unsigned integer types
 //! let large_value = 0xFFFF_FFFF_u32;
 //! let encoded = large_value.encode_into();
-//! println!("Encoded 0x{:X} in {} bytes", large_value, encoded.len());
+//! assert_eq!(encoded.len(), 5); // 32 bits need 5 octets
 //! ```
 //!
 //! ## Decoding Example
@@ -126,11 +126,14 @@
 //!
 //! let truncated = vec![0xFF]; // Incomplete varint
 //! match u16::try_decode_from(&truncated) {
-//!     Ok((value, _)) => println!("Decoded: {}", value),
-//!     Err(Error::UnsignedVarintDecode { source }) => {
-//!         eprintln!("Decode failed: {}", source);
+//!     // This arm cannot happen for truncated input.
+//!     Ok(_) => unreachable!(),
+//!     Err(Error::UnsignedVarintDecode { .. }) => {
+//!         // The structured variant exposes the underlying source.
 //!     }
-//!     Err(e) => eprintln!("Other error: {}", e),
+//!     Err(_other) => {
+//!         // Other variants carry their own context.
+//!     }
 //! }
 //! ```
 //!
@@ -150,7 +153,7 @@
 //! 100000u32.encode_into_buffer(&mut buffer);
 //!
 //! // All three values encoded in one buffer
-//! println!("Encoded {} bytes", buffer.len());
+//! assert_eq!(buffer.len(), 6); // 1 + 2 + 3 octets
 //! ```
 //!
 //! ## Stack-Based Encoding (No Heap)
@@ -187,7 +190,7 @@
 //! // Type system ensures valid data
 //! fn process_encoded(data: EncodedBytes) {
 //!     // No need to validate - type guarantees validity
-//!     println!("Processing {} bytes", data.len());
+//!     let _ = data.len();
 //! }
 //! ```
 //!
@@ -330,6 +333,11 @@ mod test {
     )]
     use super::prelude::*;
 
+    // The test body uses Vec and vec! macros; pull the alloc forms in for
+    // the no_std build (the std prelude provides both otherwise).
+    #[cfg(not(feature = "std"))]
+    use alloc::{vec, vec::Vec};
+
     #[test]
     fn test_bool() {
         let tbuf = true.encode_into();
@@ -363,9 +371,16 @@ mod test {
 
     #[test]
     fn test_u64() {
-        let buf = 0xffee_ddcc_bbaa_9988_u64.encode_into();
+        // Values below 2^63 round-trip; the wire caps u64 varints at
+        // 9 octets, so the encoding of 0xffee_ddcc_bbaa_9988 (10 octets)
+        // is rejected instead of decoded.
+        let buf = 0x7fee_ddcc_bbaa_9988_u64.encode_into();
         let (num, _) = u64::try_decode_from(&buf).unwrap();
-        assert_eq!(0xffee_ddcc_bbaa_9988_u64, num);
+        assert_eq!(0x7fee_ddcc_bbaa_9988_u64, num);
+
+        let over = 0xffee_ddcc_bbaa_9988_u64.encode_into();
+        assert_eq!(over.len(), 10);
+        assert!(u64::try_decode_from(&over).is_err());
     }
 
     #[test]
@@ -378,9 +393,14 @@ mod test {
     #[cfg(target_pointer_width = "64")]
     #[test]
     fn test_usize() {
-        let buf = 0xffee_ddcc_bbaa_9988_usize.encode_into();
+        // Values below 2^63 round-trip on 64-bit targets; the 10-octet
+        // encoding of any wider value is rejected.
+        let buf = 0x7fee_ddcc_bbaa_9988_usize.encode_into();
         let (num, _) = usize::try_decode_from(&buf).unwrap();
-        assert_eq!(0xffee_ddcc_bbaa_9988_usize, num);
+        assert_eq!(0x7fee_ddcc_bbaa_9988_usize, num);
+
+        let over = 0xffee_ddcc_bbaa_9988_usize.encode_into();
+        assert!(usize::try_decode_from(&over).is_err());
     }
 
     #[cfg(target_pointer_width = "32")]
@@ -536,10 +556,19 @@ mod test {
 
     #[test]
     fn test_encode_decode_max_u64() {
+        // Wire rule: u64 varints cap at 9 octets (varuint.md:149), so the
+        // 10-octet encoding of u64::MAX is no longer decodable. The largest
+        // decodable value is 2^63 - 1 in 9 octets.
         let max = u64::MAX;
         let encoded = max.encode_into();
+        assert_eq!(encoded.len(), 10);
+        assert!(u64::try_decode_from(&encoded).is_err());
+
+        let top = (1u64 << 63) - 1;
+        let encoded = top.encode_into();
+        assert_eq!(encoded.len(), 9);
         let (decoded, remaining) = u64::try_decode_from(&encoded).unwrap();
-        assert_eq!(decoded, max);
+        assert_eq!(decoded, top);
         assert_eq!(remaining.len(), 0);
     }
 
@@ -573,11 +602,10 @@ mod test {
     }
 
     #[test]
-    fn test_bool_nonzero_as_true() {
-        // Any non-zero value should decode as true
+    fn test_bool_rejects_non_zero() {
+        // Wire rule: only the varint 0 and 1 decode as booleans (MT-01).
         let bytes = vec![42];
-        let (val, _) = bool::try_decode_from(&bytes).unwrap();
-        assert!(val);
+        assert!(bool::try_decode_from(&bytes).is_err());
     }
 
     // ========================================================================
@@ -619,8 +647,9 @@ mod test {
 
     #[test]
     fn test_roundtrip_u64_range() {
-        // Test various u64 values
-        for value in [0, 1, 127, 128, 65536, u64::from(u32::MAX), u64::MAX] {
+        // Test various u64 values. Values from 2^63 up have no wire form:
+        // their minimal encodings need 10 octets (varuint.md:149 cap).
+        for value in [0, 1, 127, 128, 65536, u64::from(u32::MAX), (1u64 << 63) - 1] {
             let encoded = value.encode_into();
             let (decoded, remaining) = u64::try_decode_from(&encoded).unwrap();
             assert_eq!(decoded, value, "Round-trip failed for u64 value {value}");
@@ -716,7 +745,9 @@ mod test {
         }
 
         #[test]
-        fn prop_roundtrip_u64(value: u64) {
+        fn prop_roundtrip_u64(value in 0u64..(1 << 63)) {
+            // Wire rule: u64 varints cap at 9 octets (varuint.md:149), so
+            // values from 2^63 up have no wire form and cannot round-trip.
             let encoded = value.encode_into();
             let (decoded, remaining) = u64::try_decode_from(&encoded).unwrap();
             prop_assert_eq!(decoded, value);
@@ -732,7 +763,9 @@ mod test {
         }
 
         #[test]
-        fn prop_roundtrip_usize(value: usize) {
+        fn prop_roundtrip_usize(value in 0usize..(1usize << 63)) {
+            // Wire rule: usize varints track the u64 cap of 9 octets on
+            // 64-bit targets (varuint.md:149).
             let encoded = value.encode_into();
             let (decoded, remaining) = usize::try_decode_from(&encoded).unwrap();
             prop_assert_eq!(decoded, value);
@@ -877,11 +910,18 @@ mod test {
 
     #[test]
     fn security_test_maximum_length_varint_u64() {
-        // u64::MAX encoded as varint (10 bytes)
+        // u64::MAX encodes to the minimal 10 bytes, but the wire maximum
+        // for u64 is 9 octets (varuint.md:149), so that shape is rejected
+        // on decode. The largest decodable u64 is 2^63 - 1.
         let max_encoded = u64::MAX.encode_into();
         assert_eq!(max_encoded.len(), 10);
-        let (decoded, remaining) = u64::try_decode_from(&max_encoded).unwrap();
-        assert_eq!(decoded, u64::MAX);
+        assert!(u64::try_decode_from(&max_encoded).is_err());
+
+        let top = (1u64 << 63) - 1;
+        let top_encoded = top.encode_into();
+        assert_eq!(top_encoded.len(), 9);
+        let (decoded, remaining) = u64::try_decode_from(&top_encoded).unwrap();
+        assert_eq!(decoded, top);
         assert_eq!(remaining.len(), 0);
     }
 
@@ -958,23 +998,29 @@ mod test {
     }
 
     #[test]
-    fn security_test_bool_decode_nonzero_values() {
-        // Any non-zero value within u8 range should decode as true
-        let nonzero_values = vec![
-            vec![1],          // 1
-            vec![42],         // 42
-            vec![127],        // 127
-            vec![0xFF, 0x01], // 255 (max u8)
-        ];
+    fn security_test_bool_decode_strict_values() {
+        // Wire rule: the varint 0 decodes as false, the varint 1 as true,
+        // and every other value is rejected (MT-01).
 
-        for bytes in nonzero_values {
-            let (val, _) = bool::try_decode_from(&bytes).unwrap();
-            assert!(val, "Non-zero value {bytes:?} should decode as true");
-        }
-
-        // Zero should decode as false
+        // Valid bool encodings
         let (val, _) = bool::try_decode_from(&[0]).unwrap();
         assert!(!val);
+        let (val, _) = bool::try_decode_from(&[1]).unwrap();
+        assert!(val);
+
+        // Invalid bool encodings
+        let invalid_values = vec![
+            vec![42],         // 42
+            vec![127],        // 127
+            vec![0xFF, 0x01], // wide nonzero varint
+        ];
+
+        for bytes in invalid_values {
+            assert!(
+                bool::try_decode_from(&bytes).is_err(),
+                "Non-boolean varint {bytes:?} must not decode as a bool"
+            );
+        }
     }
 
     #[test]

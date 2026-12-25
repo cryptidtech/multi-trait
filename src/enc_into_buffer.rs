@@ -199,6 +199,11 @@ impl_encode_into_buffer! {
 mod tests {
     use super::*;
 
+    // The test body uses Vec and vec! macros; pull the alloc forms in for
+    // the no_std build (the std prelude provides both otherwise).
+    #[cfg(not(feature = "std"))]
+    use alloc::{vec, vec::Vec};
+
     #[test]
     fn test_buffer_single_value() {
         let mut buffer = Vec::new();

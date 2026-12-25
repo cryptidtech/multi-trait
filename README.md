@@ -26,14 +26,14 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-multi-trait = "1.1"
+multi-trait = "2"
 ```
 
 For `no_std` environments:
 
 ```toml
 [dependencies]
-multi-trait = { version = "1.1", default-features = false }
+multi-trait = { version = "2", default-features = false }
 ```
 
 MSRV: Rust 1.99 (Edition 2024).
@@ -222,6 +222,13 @@ The `Error` enum is `#[non_exhaustive]`. It has these variants:
   the requested type.
 - `InvalidEncoding`: The data is structurally invalid. This variant is
   for future use and custom validation.
+- `InvalidBool`: The varint holds a value other than 0 or 1. A `bool`
+  decodes from 0 (false) and 1 (true) only.
+- `VarintTooLong`: The varint uses more octets than the target type
+  allows. The wire caps are 9 octets for `u64` and smaller types, and
+  19 octets for `u128`.
+- `VarintTerminalTruncation`: The terminal octet of a 19-octet `u128`
+  varint carries value bits beyond 128. Decoding never drops value bits.
 
 All errors give source chains for debugging. Backtraces are available when
 the `std` feature is on.
@@ -261,6 +268,19 @@ Maximum encoded sizes by type:
 - `u64`, `usize` (64-bit): 10 bytes.
 - `u128`: 19 bytes.
 
+Decoding follows stricter wire caps:
+
+- Varints of at most 9 octets for `u64`, `usize`, and smaller types. The
+  wire specification says: "Implementations MUST restrict varuints to a
+  maximum of 9 bytes (63 bits) to prevent denial-of-service attacks
+  involving arbitrarily large encoded integers". Values from 2^63 up have
+  no wire form and fail to decode.
+- Varints of at most 19 octets for `u128`, with a terminal octet that
+  carries at most 2 value bits at that length.
+- `bool` values of 0 and 1 only.
+
+See `SECURITY.md` for the full decode rules.
+
 ## Thread Safety
 
 All traits and types in this crate are `Send + Sync`. You can use them in
@@ -274,7 +294,7 @@ The crate works in `no_std` environments with `alloc`:
 
 ```toml
 [dependencies]
-multi-trait = { version = "1.1", default-features = false }
+multi-trait = { version = "2", default-features = false }
 ```
 
 Use `EncodeIntoArray` for heap-free encoding in embedded systems:
@@ -330,8 +350,8 @@ cargo run --example basic
 
 ## Testing
 
-The crate has 155 tests: unit, property-based, concurrency, security, and
-edge case tests.
+The crate has 183 tests: unit, property-based, concurrency, security, and
+edge case tests. Eight fuzz targets cover one `TryDecodeFrom` form each.
 
 Run all tests:
 

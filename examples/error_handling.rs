@@ -188,9 +188,8 @@ fn inspect_error_source() {
 
             // Pattern match on specific error types
             match &e {
-                Error::UnsignedVarintDecode { source } => {
+                Error::UnsignedVarintDecode { .. } => {
                     println!("  Error type: UnsignedVarintDecode");
-                    println!("  Source error: {source}");
                     println!("  This error comes from the unsigned-varint crate");
                 }
                 // Error is marked #[non_exhaustive] so we need a catch-all

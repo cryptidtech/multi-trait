@@ -27,11 +27,9 @@ use alloc::string::String;
 ///
 /// // The error provides context about what went wrong
 /// if let Err(e) = result {
-///     eprintln!("Decode failed: {}", e);
-///     // In production code with std, you can access the error source:
-///     // if let Some(source) = std::error::Error::source(&e) {
-///     //     eprintln!("Caused by: {}", source);
-///     // }
+///     // The Display text names the failed decode. In std builds the
+///     // error source holds the underlying unsigned-varint error.
+///     assert!(!e.to_string().is_empty());
 /// }
 /// ```
 #[derive(Debug, thiserror::Error)]
@@ -107,5 +105,88 @@ pub enum Error {
     InvalidEncoding {
         /// Human-readable description of why the encoding is invalid
         reason: String,
+    },
+
+    /// A boolean wire encoding held a value other than 0 or 1
+    ///
+    /// `bool` decodes from the varint 0 (false) and 1 (true). Any other
+    /// varint value has no boolean meaning on the wire, so the decoder
+    /// rejects it instead of mapping it to `true`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use multi_trait::{TryDecodeFrom, Error};
+    ///
+    /// let result = bool::try_decode_from(&[0x02]);
+    /// match result {
+    ///     Err(Error::InvalidBool { value }) => assert_eq!(value, 2),
+    ///     _ => panic!("unexpected result"),
+    /// }
+    /// ```
+    #[error("invalid boolean encoding: varint value {value} is neither 0 nor 1")]
+    InvalidBool {
+        /// The decoded varint value that was neither 0 nor 1
+        value: u8,
+    },
+
+    /// A varint encoding used more octets than the target type allows
+    ///
+    /// The family wire rules restrict `u64`, `usize`, and every narrower
+    /// unsigned type to varints of at most 9 octets (63 value bits), and
+    /// `u128` to varints of at most 19 octets (128 value bits). The 9-octet
+    /// rule comes from the varuint specification: "Implementations MUST
+    /// restrict varuints to a maximum of 9 bytes (63 bits) to prevent
+    /// denial-of-service attacks involving arbitrarily large encoded
+    /// integers" (provenance-specifications, `specifications/varuint.md:149`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use multi_trait::{TryDecodeFrom, Error};
+    ///
+    /// // The 10-octet encoding of 2^63 exceeds the u64 maximum.
+    /// let bytes = [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x01];
+    /// let result = u64::try_decode_from(&bytes);
+    /// match result {
+    ///     Err(Error::VarintTooLong { max_octets: 9, actual_octets: 10 }) => {}
+    ///     _ => panic!("unexpected result"),
+    /// }
+    /// ```
+    #[error("varint encoding of {actual_octets} octets exceeds the {max_octets}-octet maximum")]
+    VarintTooLong {
+        /// The octet maximum accepted for the target type
+        max_octets: usize,
+        /// The octet count of the rejected encoding
+        actual_octets: usize,
+    },
+
+    /// The terminal octet of a maximum-length `u128` varint carried value
+    /// bits beyond 128
+    ///
+    /// At 19 octets the terminal octet maps onto value bits 126 and 127. A
+    /// terminal payload with more bits would drop its surplus in silence,
+    /// which maps one value onto two encodings. The decoder rejects the
+    /// encoding instead of truncating.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use multi_trait::{TryDecodeFrom, Error};
+    ///
+    /// // 18 continuation octets, then a terminal octet with all 7 payload bits.
+    /// let bytes = [0x80; 19];
+    /// let mut bytes = bytes;
+    /// bytes[18] = 0x7f;
+    /// let result = u128::try_decode_from(&bytes);
+    /// match result {
+    ///     Err(Error::VarintTerminalTruncation { terminal: 0x7f }) => {}
+    ///     _ => panic!("unexpected result"),
+    /// }
+    /// ```
+    #[error("terminal varint octet 0x{terminal:02x} carries value bits beyond the target width")]
+    VarintTerminalTruncation {
+        /// The offending terminal octet of the encoding
+        terminal: u8,
     },
 }
