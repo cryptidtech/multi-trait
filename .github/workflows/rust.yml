@@ -48,7 +48,17 @@ jobs:
         # type-checked and lint-clean (XC-06). The fuzz crate carries its
         # own lock file.
         working-directory: fuzz
-        run: cargo build --locked
+        run: |
+          # libFuzzer's C++ runtime compiles through cc-rs, which inherits
+          # the runner's RUSTC_WRAPPER (sccache); sccache cannot always
+          # resolve a bare "c++" name in the build-script environment. Build
+          # without the rustc wrapper and point CXX at an absolute compiler.
+          unset RUSTC_WRAPPER
+          for c in c++ g++ clang++; do
+            if command -v "$c" >/dev/null 2>&1; then export CXX="$(command -v "$c")"; break; fi
+          done
+          echo "CXX used for libFuzzer runtime: ${CXX:-<default>}"
+          cargo build --locked
 
   build_linux:
     needs: msrv
