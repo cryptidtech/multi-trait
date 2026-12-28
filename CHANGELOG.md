@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.1] - 2026-12-27
+
+### Changed
+
+- Updated the `criterion` dev-dependency from 0.5 to 0.8 (PR #10, merge 31c21ff).
+
 ## [2.0.0] - 2026-12-24
 
 ### Changed (breaking)
