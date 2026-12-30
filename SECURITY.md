@@ -1,5 +1,12 @@
 # Security Policy
 
+## Supported Versions
+
+| Version | Supported |
+| ------- | --------- |
+| 2.0.1   | :white_check_mark: |
+| < 2.0   | :x: |
+
 ## Overview
 
 The `multi-trait` crate gives foundational traits for encoding and decoding
@@ -126,7 +133,7 @@ The crate depends on:
 Dev dependencies:
 
 - `proptest` (v1.4). Property-based testing.
-- `criterion` (v0.5). Benchmarking.
+- `criterion` (v0.8). Benchmarking.
 
 ### Dependency Security
 
@@ -271,7 +278,7 @@ fn process(data: EncodedBytes) {
 
 ### Security-Relevant Changes
 
-#### v2.0.0 (Current)
+#### v2.0.0
 - Strict wire rules. `bool` decodes the varint 0 and 1 only. `u64`,
   `usize`, and smaller types decode from at most 9 octets. `u128` decodes
   from at most 19 octets, and the terminal octet of a 19-octet encoding
