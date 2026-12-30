@@ -195,6 +195,14 @@ A weekly scheduled job runs `cargo audit` and `cargo deny` against the
 lock file. The build-time audit job in the Rust workflow runs them on
 every push as well.
 
+## CI Trust Model
+
+The CI runs on self-hosted runners. These runners execute code from
+branches of this same repository. A compromised branch can therefore
+compromise the runners. Forked pull requests do not run: every workflow
+carries a fork-PR guard, so code from outside the repository never
+executes on the runners. The maintainers accept this risk.
+
 ## Security Assumptions
 
 ### Assumptions About Callers
