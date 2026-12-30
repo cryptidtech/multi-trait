@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.2] - 2026-12-30
+
+### Security
+
+- CI toolchains. The MSRV job installs toolchain 1.99.1 through the
+  `toolchain` input of the action snapshot and runs `cargo +1.99.1
+  check` explicitly (security audit finding X4)
+- License gate. The audit workflow runs `cargo deny check advisories
+  bans licenses sources` (security audit finding XC-16)
+- Lint hardening. The manifest lints forbid `unsafe` code, and
+  SECURITY.md names the forbid policy (security audit finding XC-15)
+- Fuzz coverage. A weekly scheduled workflow lints and smokes the eight
+  decode targets in `fuzz/fuzz_targets/` on the macOS self-hosted
+  runner (security audit finding XC-12)
+- Policy text. SECURITY.md documents the CI trust model and adds the
+  supported-version table (security audit findings XC-11, XC-13)
+
 ## [2.0.1] - 2026-12-27
 
 ### Changed

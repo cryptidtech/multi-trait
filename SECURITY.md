@@ -1,5 +1,12 @@
 # Security Policy
 
+## Supported Versions
+
+| Version | Supported |
+| ------- | --------- |
+| 2.0.2   | :white_check_mark: |
+| < 2.0   | :x: |
+
 ## Overview
 
 The `multi-trait` crate gives foundational traits for encoding and decoding
@@ -10,7 +17,7 @@ the security properties and the threat model of the crate.
 
 ### Memory Safety
 
-- No `unsafe` code. `#![deny(unsafe_code)]` is set at the crate root. The
+- No `unsafe` code. `#![forbid(unsafe_code)]` is set at the crate root. The
   crate uses only safe Rust abstractions.
 - No buffer overflows. All buffer operations use safe indexing and slicing.
 - No use-after-free. Lifetimes keep references valid.
@@ -103,7 +110,7 @@ The crate does not protect against:
 
 - No panics on invalid input. All error conditions return `Result`.
 - No buffer overflows. All indexing is bounds-checked.
-- No undefined behavior. `#![deny(unsafe_code)]` forbids unsafe code.
+- No undefined behavior. `#![forbid(unsafe_code)]` forbids unsafe code.
 - Deterministic behavior. The same input always gives the same output.
 - Error transparency. All errors give source chains for debugging.
 - Type safety. Invalid states are not representable.
@@ -126,7 +133,7 @@ The crate depends on:
 Dev dependencies:
 
 - `proptest` (v1.4). Property-based testing.
-- `criterion` (v0.5). Benchmarking.
+- `criterion` (v0.8). Benchmarking.
 
 ### Dependency Security
 
@@ -195,6 +202,14 @@ A weekly scheduled job runs `cargo audit` and `cargo deny` against the
 lock file. The build-time audit job in the Rust workflow runs them on
 every push as well.
 
+## CI Trust Model
+
+The CI runs on self-hosted runners. These runners execute code from
+branches of this same repository. A compromised branch can therefore
+compromise the runners. Forked pull requests do not run: every workflow
+carries a fork-PR guard, so code from outside the repository never
+executes on the runners. The maintainers accept this risk.
+
 ## Security Assumptions
 
 ### Assumptions About Callers
@@ -254,7 +269,7 @@ fn process(data: EncodedBytes) {
 
 ### For Contributors
 
-1. Do not use `unsafe`. The crate enforces `#![deny(unsafe_code)]`.
+1. Do not use `unsafe`. The crate enforces `#![forbid(unsafe_code)]`.
 2. Add tests for new features. Include security test cases.
 3. Document security implications. Explain potential misuse.
 4. Consider DoS vectors. Analyze every new feature for DoS potential.
@@ -263,7 +278,7 @@ fn process(data: EncodedBytes) {
 
 ### Security-Relevant Changes
 
-#### v2.0.0 (Current)
+#### v2.0.0
 - Strict wire rules. `bool` decodes the varint 0 and 1 only. `u64`,
   `usize`, and smaller types decode from at most 9 octets. `u128` decodes
   from at most 19 octets, and the terminal octet of a 19-octet encoding
