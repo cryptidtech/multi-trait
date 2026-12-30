@@ -10,7 +10,7 @@ the security properties and the threat model of the crate.
 
 ### Memory Safety
 
-- No `unsafe` code. `#![deny(unsafe_code)]` is set at the crate root. The
+- No `unsafe` code. `#![forbid(unsafe_code)]` is set at the crate root. The
   crate uses only safe Rust abstractions.
 - No buffer overflows. All buffer operations use safe indexing and slicing.
 - No use-after-free. Lifetimes keep references valid.
@@ -103,7 +103,7 @@ The crate does not protect against:
 
 - No panics on invalid input. All error conditions return `Result`.
 - No buffer overflows. All indexing is bounds-checked.
-- No undefined behavior. `#![deny(unsafe_code)]` forbids unsafe code.
+- No undefined behavior. `#![forbid(unsafe_code)]` forbids unsafe code.
 - Deterministic behavior. The same input always gives the same output.
 - Error transparency. All errors give source chains for debugging.
 - Type safety. Invalid states are not representable.
@@ -254,7 +254,7 @@ fn process(data: EncodedBytes) {
 
 ### For Contributors
 
-1. Do not use `unsafe`. The crate enforces `#![deny(unsafe_code)]`.
+1. Do not use `unsafe`. The crate enforces `#![forbid(unsafe_code)]`.
 2. Add tests for new features. Include security test cases.
 3. Document security implications. Explain potential misuse.
 4. Consider DoS vectors. Analyze every new feature for DoS potential.
