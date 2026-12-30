@@ -25,11 +25,23 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      # The 1.99.1 ref of dtolnay/rust-toolchain carries no toolchain
+      # input. The stable ref below does accept `toolchain` (its default
+      # is stable), so this job pins 1.99.1 through the input instead.
       - name: Install Rust Toolchain (1.99.1)
-        uses: dtolnay/rust-toolchain@d7828c2ed39c218db364800868e9ed9d0a58324c # 1.99.1
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: "1.99.1"
+
+      - name: Toolchain version
+        run: rustc +1.99.1 --version
 
       - name: Check
-        run: cargo check --all-features
+        # Parallel jobs share the self-hosted host, and the action
+        # rewrites the runner's default toolchain; naming +1.99.1 on the
+        # command keeps the check on the MSRV no matter which install
+        # won, and it keeps working after a later action SHA update.
+        run: cargo +1.99.1 check --all-features
 
   fuzz:
     needs: msrv
